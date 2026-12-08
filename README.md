@@ -1,165 +1,127 @@
-# ChipCraft: IP Integration
+# Design and Verification of APB_UART_Bridge
 
-Personal learning notes for the ChipCraft course on RTL, IP integration, and SoC signoff.
+Personal ChipCraft learning record covering RTL IP integration, APB peripheral design, UART bridge integration, and verification.
 
-## Topics Covered
+## Project Overview
 
-- Reusable RTL IP and modular SoC design
-- Point-to-point and bus-based interfacing
-- AXI, AHB, and APB protocols
-- APB bus interface for peripheral control
-- Interface contracts and port mapping
-- Data-width, signedness, and parameter compatibility
-- Clock-domain crossing (CDC)
-- Reset-domain crossing (RDC)
-- Hierarchical IP and subsystem integration
-- UART + APB peripheral integration
+The APB_UART_Bridge connects an APB bus to a UART peripheral through a memory-mapped register interface. The bridge is responsible for APB protocol handling, register address decoding, control/status/data access, and transfer to the UART TX/RX datapath.
 
-## Learning Outcomes
+```text
+CPU or APB Master
+        |
+        | APB
+        v
+APB_UART_Bridge
+  - Address decoder
+  - Register bank
+  - BUS/baud control
+        |
+        v
+UART TX/RX Core
+```
 
-- Explain why an IP may pass standalone verification but fail after integration
-- Compare AXI, AHB, and APB based on throughput and system requirements
-- Describe the SETUP and ACCESS phases of an APB transfer
-- Map control, status, configuration, and data registers through memory-mapped APB addresses
-- Identify address decoding, protocol, reset, clock, and width mismatches
-- Choose synchronization methods for single-bit control and multi-bit data
-- Understand separation of a UART register bank from its TX core
-- Plan integration tests for timing, reset, back-to-back accesses, and error behavior
+## Learning Goals
 
-## Key Concepts
+- Implement APB SETUP and ACCESS transaction timing
+- Decode memory-mapped UART register addresses
+- Connect software-visible registers to UART control and datapath logic
+- Verify reset, read/write, wait-state, and error behavior
+- Use waveform observations to debug bus and serial activity
+- Document interface assumptions for safe IP integration
 
-### IP-Based Design
-
-IP reuse improves modularity, scalability, parallel development, and verification efficiency. A standalone IP can be verified and still fail after integration because of mismatched protocols, address maps, clocks, resets, widths, or handshake behavior.
-
-### Bus Protocols
-
-- **AXI:** Independent read/write channels, pipelining, bursts, and outstanding transactions
-- **AHB:** Pipelined system-bus transfers with burst support
-- **APB:** Simple, low-complexity peripheral register accesses
-
-APB is appropriate for UART control/status registers. AXI or AHB is more suitable for high-performance memory or DMA paths.
-
-## APB Bus Interface
-
-APB is a memory-mapped peripheral bus designed for simple register access. The lab design integrates a timer and a peripheral register interface by using basic APB address decoding and exposing control, status, data, and divider registers to software.
-
-### APB Signals
+## APB Interface
 
 | Signal | Direction | Purpose |
 |---|---|---|
-| PCLK | Clock input | Synchronizes APB transfers |
-| PRESETn | Reset input | Resets APB and peripheral state |
-| PADDR | Peripheral input | Selects the register address |
-| PWRITE | Peripheral input | Selects write or read access |
-| PSEL | Peripheral input | Selects the peripheral |
-| PENABLE | Peripheral input | Marks the ACCESS phase |
-| PWDATA | Peripheral input | Data written to a register |
-| PRDATA | Peripheral output | Data returned during a read |
-| PREADY | Peripheral output | Indicates whether the transfer can complete |
-| PSLVERR | Peripheral output | Reports a failed or rejected transfer |
+| PCLK | Input | APB clock |
+| PRESETn | Input | Active-low reset |
+| PADDR | Input | Register address |
+| PWRITE | Input | Write/read selection |
+| PSEL | Input | Peripheral selection |
+| PENABLE | Input | ACCESS-phase indication |
+| PWDATA | Input | Write data |
+| PRDATA | Output | Read data |
+| PREADY | Output | Transfer-completion indication |
+| PSLVERR | Output | Rejected or failed transfer indication |
 
-### APB Two-Phase Transfer
-
-APB transfers operate in two phases:
+### APB Transaction Phases
 
 ```text
 IDLE -> SETUP -> ACCESS -> IDLE
 ```
 
 - **SETUP:** PSEL is asserted, PENABLE is low, and address/control/data signals are stable.
-- **ACCESS:** PSEL and PENABLE are asserted. The peripheral evaluates the transfer and PREADY determines completion.
-- When PREADY is high during ACCESS, the transfer completes on the rising PCLK edge.
-- When PREADY is low during ACCESS, wait states are inserted and transfer signals must remain stable.
+- **ACCESS:** PSEL and PENABLE are high.
+- A transfer completes when PREADY is high during ACCESS.
+- PREADY low inserts wait states; address, control, and write data must remain stable.
 
-A valid write condition commonly includes PSEL, PENABLE, PWRITE, PREADY, and the decoded register address:
-
-```verilog
-if (PSEL && PENABLE && PWRITE && PREADY) begin
-    case (PADDR)
-        // Addressed register write logic
-    endcase
-end
-```
-
-### Address Decoding
-
-The APB master or interconnect supplies a bus address. The peripheral decodes only addresses assigned to its register map and asserts PSEL for the selected peripheral.
-
-Example register map:
+## UART Register Map
 
 | Address | Register | Access | Purpose |
 |---:|---|---|---|
-| 0x00 | DATA | RW | Data written to or returned from the peripheral |
-| 0x04 | STATUS | RO | Ready, busy, done, or error flags |
-| 0x08 | CONTROL | RW | Enable, start, interrupt, or mode control |
-| 0x0C | BAUD_DIV / TIMER_DIV | RW | Divider or prescaler configuration |
+| 0x00 | DATA | RW | UART transmit or receive data |
+| 0x04 | STATUS | RO | TX_READY, RX_VALID, BUSY, ERROR |
+| 0x08 | CONTROL | RW | TX enable, RX enable, interrupt control |
+| 0x0C | BAUD_DIV | RW | Baud-rate divider configuration |
 
-The exact register layout depends on the lab or peripheral specification. A complete interface contract should document address offsets, reset values, access permissions, reserved bits, and error behavior.
+The final register map should match the implemented RTL and document reset values, reserved bits, and access restrictions.
 
-### Memory-Mapped Peripheral Observation
+## Bridge Responsibilities
 
-Control and status registers expose peripheral behavior to software. For example, software can:
+- Decode PADDR and select the UART register
+- Generate read data through a register read mux
+- Update control and divider registers on valid APB writes
+- Start UART transmission when DATA is written and TX is ready
+- Return TX/RX status through memory-mapped reads
+- Reject or hold invalid/busy transactions according to the interface policy
+- Preserve PWDATA and PADDR stability while PREADY is low
+- Complete every APB access with PREADY and the correct PSLVERR value
 
-1. Write configuration to a control or divider register.
-2. Start or enable the peripheral through the control register.
-3. Poll the status register or wait for an interrupt.
-4. Read data or status from memory-mapped APB addresses.
+## UART Operation
 
-This memory-mapped view makes it possible to observe, debug, verify, and control the peripheral using a waveform and bus transaction-level tests.
+The UART core serializes transmitted bytes according to the configured baud division and reconstructs received bytes from serial samples.
 
-### APB Verification
+- TX DATA register accepts a byte for transmission
+- STATUS indicates TX readiness and active RX/TX state
+- CONTROL enables or disables UART functions
+- BAUD_DIV determines the serial bit period
+- TX and RX may share the baud configuration but remain logically separate datapaths
 
-Verify the following behavior:
+## Design and Verification Plan
 
-- IDLE, SETUP, and ACCESS timing
-- Correct PSEL and address decoding
-- Stable address and write data during wait states
-- Read data for valid addresses
-- Reset values and reset behavior
-- Back-to-back read and write transactions
-- PREADY wait-state handling
-- PSLVERR or rejection behavior for invalid or busy accesses
-- Control register, status register, and timer/peripheral interaction
-- Waveform visibility of register writes and resulting peripheral output
+### RTL Design
 
-### CDC and RDC
+1. Define the APB and UART interface contracts
+2. Implement register address decoding
+3. Implement register read and write behavior
+4. Add reset values and access-control logic
+5. Connect DATA, STATUS, CONTROL, and BAUD_DIV registers to the UART core
+6. Implement PREADY and PSLVERR response behavior
 
-- A 2-flip-flop synchronizer is appropriate for a single-bit level or control signal
-- A handshake synchronizer or asynchronous FIFO should be used for multi-bit or high-throughput transfer
-- Synchronizing each bit of a bus independently can produce an incoherent word
-- Clock enable does not create a separate clock domain
-- Reset deassertion and reset release must be analyzed for every reset domain
+### Verification Tests
 
-### Hierarchical Integration
+- APB reset behavior and register reset values
+- SETUP-to-ACCESS timing
+- Valid APB reads and writes
+- Back-to-back bus transactions
+- Invalid address behavior
+- PREADY wait states
+- PSLVERR or busy-write rejection
+- UART TX byte serialization
+- UART baud divider behavior
+- RX data reception
+- TX-ready, RX-valid, busy, and error status
+- Waveform visibility of APB writes and UART serial activity
 
-Integration proceeds from individual IP blocks to subsystems, complete SoCs, and the top-level physical interface.
+## Integration Checklist
 
-## UART + APB Practical Plan
-
-```text
-CPU -> AXI -> AXI-to-APB Bridge -> APB Peripheral Bus -> UART
-```
-
-| Address | Register | Access | Purpose |
-|---:|---|---|---|
-| 0x00 | DATA | RW | TX data byte |
-| 0x04 | STATUS | RO | BUSY, DONE, TX_READY |
-| 0x08 | CONTROL | RW | TX enable/start control |
-| 0x0C | BAUD_DIV | RW | Baud-rate divider |
-
-Initial busy-write policy: reject a DATA write while UART is busy, complete the APB access with PSLVERR, and preserve the active transmission.
-
-## Engineering Checklist
-
-- [ ] APB interface signals and reset polarity match
-- [ ] Address map and decoding are correct
-- [ ] SETUP and ACCESS timing is correct
+- [ ] APB signal widths and reset polarity match
+- [ ] Register offsets and access permissions are documented
+- [ ] APB SETUP and ACCESS timing is correct
 - [ ] PREADY and PSLVERR behavior is defined
-- [ ] Interface widths and signedness match
-- [ ] Port mapping is correct
-- [ ] Clock domains are identified
-- [ ] Reset release behavior is documented
-- [ ] Unit tests pass for each IP
-- [ ] Integration tests cover transactions between IPs
-- [ ] Reset, invalid address, wait states, back-to-back access, and error cases are tested
+- [ ] UART TX/RX control and status are connected correctly
+- [ ] Address decoding has no overlapping ranges
+- [ ] Reset values are stable before software access
+- [ ] Back-to-back and wait-state transactions pass
+- [ ] UART output and timing match the selected baud rate
+- [ ] Waveforms confirm bus transactions and serial behavior
